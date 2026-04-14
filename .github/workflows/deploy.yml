@@ -220,7 +220,7 @@ jobs:
           echo "Previous commit: $(git log --oneline -2 | tail -1)"
 
       - name: Create rollback issue
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             await github.rest.issues.create({

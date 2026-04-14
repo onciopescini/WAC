@@ -63,7 +63,7 @@ jobs:
 
       # Comment on PR with results
       - name: Comment PR
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const score = '${{ steps.scan.outputs.score }}';
