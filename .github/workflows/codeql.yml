@@ -1,0 +1,46 @@
+name: "CodeQL Advanced Security"
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    # Segnalare i fault prima che la PR faccia danni a `main`
+    branches: [ "main" ]
+  schedule:
+    # Scansione temporizzata la domenica notte (UTC)
+    - cron: '30 2 * * 0'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: 🛡️ CodeQL SAST Analyze
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 360
+    permissions:
+      security-events: write
+      packages: read
+      actions: read
+      contents: read
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@v3
+      with:
+        languages: 'javascript-typescript'
+        # Le query di sicurezza estese sono perfette per scovare logic bug, injection, o leaks
+        queries: security-extended,security-and-quality
+
+    # Autobuild è eccellente per TS/JS
+    - name: Autobuild
+      uses: github/codeql-action/autobuild@v3
+
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@v3
+      with:
+        category: "/language:javascript-typescript"

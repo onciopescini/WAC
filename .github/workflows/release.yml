@@ -1,0 +1,44 @@
+name: 📦 Semantic Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write # Serve a Semantic Release per fare Commit, Tagging e Asset Releases
+  issues: write # Serve a Semantic Release per postare "Rilasciato nella v1.X" nelle issue
+  pull-requests: write # Serve a Semantic Release per postare "Released" dentro la PR
+
+jobs:
+  release:
+    name: 🚀 Build, Changelog & Tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          # Assolutamente necessario passare `fetch-depth: 0` altrimenti semantic-release rompe il calcolo tree history
+          fetch-depth: 0
+          
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+        
+      - name: Install Semantic Release plugins
+        run: |
+          npm install --no-save \
+          semantic-release@23 \
+          @semantic-release/changelog \
+          @semantic-release/git \
+          @semantic-release/github
+
+      - name: Generate Semantic Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx semantic-release

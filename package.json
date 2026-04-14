@@ -1,0 +1,14 @@
+{
+  "name": "wac",
+  "version": "1.0.0",
+  "description": "WorkOver Admin Center",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/onciopescini/WAC.git"
+  },
+  "author": "Alfonso Pescini",
+  "license": "ISC"
+}

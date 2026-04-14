@@ -1,0 +1,232 @@
+name: Deploy — Production Pipeline
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - '.agent/**'
+      - 'docs/**'
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "20"
+  SUPABASE_PROJECT_REF: khtqwzvrxzsgfhsslwyz
+  VITE_SUPABASE_URL: "https://placeholder.supabase.co"
+  VITE_SUPABASE_ANON_KEY: "placeholder-key"
+  VITE_STRIPE_PUBLISHABLE_KEY: "pk_test_placeholder"
+  VITE_MAPBOX_ACCESS_TOKEN: "pk.placeholder"
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  # ─────────────────────────────────────────────────
+  # Stage 0: Unit & Integration Tests (gate)
+  # ─────────────────────────────────────────────────
+  test:
+    name: 🧪 Unit & Integration Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npx vitest run --reporter=verbose
+
+  # ─────────────────────────────────────────────────
+  # Stage 1: Database Migration Check
+  # NOTE: Migrations are applied via Supabase Dashboard SQL Editor
+  # See ARCHITECTURE.md "Known Blockers" — supabase db push has history conflicts
+  # The supabase/migrations/ directory is version-controlled for documentation
+  # ─────────────────────────────────────────────────
+  migrate:
+    name: 🗄️ Migration Check (manual)
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Check for new migration files
+        run: |
+          NEW_MIGRATIONS=$(git diff --name-only HEAD~1 -- supabase/migrations/ 2>/dev/null || true)
+          if [ -n "$NEW_MIGRATIONS" ]; then
+            echo "⚠️ New migration files detected:"
+            echo "$NEW_MIGRATIONS"
+            echo ""
+            echo "📋 ACTION REQUIRED: Apply these via Supabase Dashboard SQL Editor"
+            echo "   https://supabase.com/dashboard/project/khtqwzvrxzsgfhsslwyz/sql"
+          else
+            echo "✅ No new migrations in this commit"
+          fi
+
+  # ─────────────────────────────────────────────────
+  # Stage 2: Generate Types (after schema changes)
+  # ─────────────────────────────────────────────────
+  generate-types:
+    name: 📝 Generate Types
+    runs-on: ubuntu-latest
+    needs: [migrate]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Generate TypeScript types
+        run: |
+          supabase gen types typescript \
+            --project-id ${{ env.SUPABASE_PROJECT_REF }} \
+            > src/integrations/supabase/types.ts
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+
+      - name: Check for type changes
+        id: types-diff
+        run: |
+          if git diff --quiet src/integrations/supabase/types.ts; then
+            echo "changed=false" >> $GITHUB_OUTPUT
+          else
+            echo "changed=true" >> $GITHUB_OUTPUT
+            echo "📝 Types have changed — committing..."
+          fi
+
+      - name: Commit type changes
+        if: steps.types-diff.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add src/integrations/supabase/types.ts
+          git commit -m "chore: auto-generate Supabase types [skip ci]"
+          git push
+
+  # ─────────────────────────────────────────────────
+  # Stage 3: Deploy Edge Functions
+  # ─────────────────────────────────────────────────
+  deploy-functions:
+    name: ⚡ Deploy Edge Functions
+    runs-on: ubuntu-latest
+    needs: [migrate]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Deploy all Edge Functions
+        run: supabase functions deploy --project-ref ${{ env.SUPABASE_PROJECT_REF }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+
+  # ─────────────────────────────────────────────────
+  # Stage 4: Vercel deploys automatically via git push
+  # Just verify health after deploy
+  # ─────────────────────────────────────────────────
+  post-deploy-check:
+    name: ✅ Post-Deploy Verification
+    runs-on: ubuntu-latest
+    needs: [deploy-functions, generate-types]
+    steps:
+      - name: Wait for Vercel deployment
+        run: sleep 60
+
+      - name: Health check
+        run: |
+          STATUS=$(curl -sL -o /dev/null -w "%{http_code}" https://workover.it)
+          if [ "$STATUS" -lt 200 ] || [ "$STATUS" -ge 400 ]; then
+            echo "❌ Health check failed — HTTP $STATUS"
+            exit 1
+          fi
+          echo "✅ workover.it is healthy — HTTP $STATUS"
+
+      - name: Check critical pages
+        run: |
+          # Pre-launch mode: only root page is guaranteed to exist
+          # Full app routes (/login, /register, /search) will be available after launch
+          FAILED=0
+          for path in "/"; do
+            STATUS=$(curl -sL -o /dev/null -w "%{http_code}" "https://workover.it$path")
+            echo "  $path → HTTP $STATUS"
+            if [ "$STATUS" -lt 200 ] || [ "$STATUS" -ge 400 ]; then
+              echo "❌ Critical page $path returned $STATUS"
+              FAILED=1
+            fi
+          done
+
+          # Soft check for full app routes (non-blocking during pre-launch)
+          echo ""
+          echo "--- App routes (soft check, non-blocking) ---"
+          for path in "/login" "/register" "/search"; do
+            STATUS=$(curl -sL -o /dev/null -w "%{http_code}" "https://workover.it$path")
+            if [ "$STATUS" -ge 200 ] && [ "$STATUS" -lt 400 ]; then
+              echo "  ✅ $path → HTTP $STATUS"
+            else
+              echo "  ⚠️  $path → HTTP $STATUS (expected during pre-launch)"
+            fi
+          done
+
+          if [ "$FAILED" -eq 1 ]; then
+            exit 1
+          fi
+          echo ""
+          echo "✅ All critical pages healthy"
+
+  # ─────────────────────────────────────────────────
+  # Rollback procedure (manual trigger)
+  # ─────────────────────────────────────────────────
+  rollback:
+    name: 🔄 Rollback
+    runs-on: ubuntu-latest
+    if: failure()
+    needs: [post-deploy-check]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Revert Vercel to previous deployment
+        run: |
+          echo "⚠️ Post-deploy check failed!"
+          echo "Rollback steps:"
+          echo "  1. Go to https://vercel.com/alfons-projects → Deployments"
+          echo "  2. Click on the previous successful deployment"
+          echo "  3. Click 'Promote to Production'"
+          echo ""
+          echo "For DB rollback:"
+          echo "  1. Go to Supabase Dashboard → SQL Editor"
+          echo "  2. Run the rollback migration if needed"
+          echo ""
+          echo "Previous commit: $(git log --oneline -2 | tail -1)"
+
+      - name: Create rollback issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `🔄 ROLLBACK NEEDED — Deploy failed ${new Date().toISOString().split('T')[0]}`,
+              body: `**Commit:** \`${context.sha.slice(0,7)}\`\n**Run:** [View logs](https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})\n\n## Manual Steps\n1. Revert Vercel: Dashboard → Deployments → Promote previous\n2. Check DB: Supabase → SQL Editor → verify state\n3. Investigate logs above`,
+              labels: ['bug', 'critical', 'rollback']
+            });
