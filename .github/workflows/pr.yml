@@ -83,7 +83,7 @@ jobs:
       contains(github.event.pull_request.title, 'schema') ||
       contains(github.event.pull_request.labels.*.name, 'database')
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check for migration changes
         id: migration-check
@@ -124,7 +124,7 @@ jobs:
       contains(github.event.pull_request.title, 'migration') ||
       contains(github.event.pull_request.title, 'schema')
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v4
         with:
@@ -151,7 +151,7 @@ jobs:
     name: 📦 Bundle Size
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
